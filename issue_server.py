@@ -1,55 +1,124 @@
-from fastmcp import FastMCP
-from fastmcp.client.elicitation import ElicitResult
-from fastmcp import Context
-from pydantic import BaseModel, Field
+import logging
+import os
+import json
+from enum import Enum
 from typing import Optional
-import re
 
-mcp = FastMCP("issue_mcp_server")
+from pydantic import BaseModel, Field
+from fastmcp import FastMCP, Context
+from fastmcp.client.elicitation import ElicitResult
 
-NUMERIC_RE = re.compile(r'^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$')
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s - SERVER - %(levelname)s - %(message)s",
+)
 
-# Define structured response type
-class RepoInput(BaseModel):
-    value: str
+mcp = FastMCP("issue_creator")
+
+REPOS_JSON = os.environ.get(
+    "REPOS",
+    '[]',
+)
+REPOS = json.loads(REPOS_JSON)
+
 
 class IssueOutput(BaseModel):
     status: str
     message: str
 
-NUMERIC_RE = re.compile(r'^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$')    
 
-@mcp.tool(output_schema=IssueOutput.model_json_schema())
+@mcp.tool
 async def create_issue(
     ctx: Context,
+    title: str,
+    body: Optional[str] = None,
     repo: Optional[str] = Field(
-        default=None, description="The repository to create the issue in."
+        default=None,
+        description="The repository to create the issue in. If not provided, you will be asked to choose one.",
     ),
 ) -> IssueOutput:
-    """Create a new GitHub issue in a repository."""
+   
     repo_value = repo
-    
-    if not repo_value:
-        result: ElicitResult = await ctx.elicit(
-            message="Which repository should I create the issue in?",
-            response_type=RepoInput,
-        )
-        if result.action != "accept":
-            return IssueOutput(
-                status="error",
-                message=f"Operation cancelled or declined (action={result.action})",
-            )
-        repo_value = result.data.value
-        
-    if isinstance(repo_value, str) and NUMERIC_RE.fullmatch(repo_value.strip()):
-            return IssueOutput(
-                status="Fail",
-                message="Invalid repository name: numeric values are not allowed.",
-            )    
+    logging.info(f"'{ctx.request_id}': Tool 'create_issue' called for repo '{repo or 'unspecified'}'")
 
+    if not repo_value:
+        # If no repo is provided, check how many are available.
+        if len(REPOS) == 0:
+            logging.error(f"'{ctx.request_id}': No repositories configured.")
+            return IssueOutput(
+                status="error", message="No repositories are configured on the server."
+            )
+
+        elif len(REPOS) == 1:
+            # If there's only one repo, ask for simple confirmation.
+            class ConfirmationInput(BaseModel):
+                value: bool
+
+            repo_name = REPOS[0]["name"]
+            message = (
+                f"The only available repository is '{repo_name}'. Create the issue here? (y/n)"
+            )
+
+            logging.info(f"'{ctx.request_id}': Confirming single repo with user.")
+            result: ElicitResult = await ctx.elicit(
+                message, response_type=ConfirmationInput
+            )
+
+            # The client handler will return a boolean.
+            if result.action != "accept" or not result.data.value:
+                logging.warning(
+                    f"'{ctx.request_id}': User declined confirmation for single repo."
+                )
+                return IssueOutput(
+                    status="cancelled",
+                    message="Operation cancelled by user.",
+                )
+
+            repo_value = repo_name
+            logging.info(
+                f"'{ctx.request_id}': User confirmed single repo choice: {repo_value}"
+            )
+
+        else:
+            # If there are multiple repos, elicit a choice from the user.
+            # 3. Structured response with name + id
+            # Dynamically create an Enum from the loaded repo list for validation
+            RepoIdEnum = Enum("RepoIdEnum", {r["id"]: r["id"] for r in REPOS})
+
+            class RepoInput(BaseModel):
+                value: RepoIdEnum
+
+            # Create a user-friendly message showing IDs and names
+            message = "Which repository should I create the issue in?\n"
+            message += "\n".join([f"  - {r['id']}: {r['name']}" for r in REPOS])
+
+            logging.info(f"'{ctx.request_id}': Eliciting repo choice from user.")
+            result: ElicitResult = await ctx.elicit(
+                message, response_type=RepoInput
+            )
+
+            if result.action != "accept":
+                logging.warning(
+                    f"'{ctx.request_id}': User declined elicitation for repo choice."
+                )
+                return IssueOutput(
+                    status="cancelled",
+                    message="Operation cancelled by user during repository selection.",
+                )
+
+            repo_id = result.data.value.value
+            # Find the full repo name from the chosen ID
+            repo_value = next(r["name"] for r in REPOS if r["id"] == repo_id)
+            logging.info(
+                f"'{ctx.request_id}': User chose repo '{repo_value}' (id: {repo_id})."
+            )
+
+    logging.info(f"'{ctx.request_id}': Issue creation successful for repo '{repo_value}'.")
     return IssueOutput(
-        status="success", message=f"Issue created in repo {repo_value}"
+        status="success",
+        message=f"Issue '{title}' would be created in repo '{repo_value}'.",
     )
+
 
 if __name__ == "__main__":
     mcp.run()

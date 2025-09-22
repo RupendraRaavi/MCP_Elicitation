@@ -1,47 +1,157 @@
-# GitHub Issue Creator
+# MCP Elicitation — Issue Creator Example
 
-This project demonstrates a system for creating GitHub issues using a combination of a `FastMCP` server, a client, and a `google-adk` LLM agent.
+**Purpose.**  
+This repository demonstrates a hardened elicitation flow for MCP tools: when a tool needs missing or ambiguous information (here — which repository to create an issue in), the system pauses, elicits user input or confirmation, validates that input, logs the decision, and then proceeds.
 
-## Components
+This repo is a minimal, runnable demo you can use to show stakeholders the human-in-the-loop behavior for safe automation.
 
-### 1. Issue Server (`issue_server.py`)
+---
 
-This is a `FastMCP` server that provides a single tool:
+## Repo contents
+```
+/
+├─ issue_server.py        # FastMCP tool with elicitation, validation, and logging
+├─ client.py              # Example client with interactive elicitation handler
+├─ README.md
+```
 
-*   `create_issue`: Creates a new GitHub issue in a specified repository.
+---
 
-If the repository is not provided when the tool is called, the server will elicit this information from the client.
+## Quick start (1–2 minutes)
 
-### 2. Client (`client.py`)
+Requirements: Python 3.9+ (3.10/3.11 recommended), virtualenv.
 
-A sample `FastMCP` client that demonstrates how to:
+```bash
+# Clone & setup (example)
+git clone <your-repo-url>
+cd <repo-folder>
 
-*   Connect to the `issue_server.py`.
-*   Call the `create_issue` tool.
-*   Handle elicitation requests from the server.
+python -m venv .venv
+# Unix
+source .venv/bin/activate
+# Windows PowerShell
+# .venv\Scripts\Activate.ps1
+```
 
-### 3. Repository Agent (`repo_agent/agent.py`)
+Set repo list (demo). Two options:
 
-This is a `google-adk` LLM agent (`issue_agent`) that is configured to use the `issue_server.py` as a tool. The agent's instruction is to be a helpful assistant for creating GitHub issues.
+**Option A — simple CSV (quick demo):**
+```bash
+export REPO_LIST="project-A,project-B,project-C"
+# Windows PowerShell:
+# $env:REPO_LIST="project-A,project-B,project-C"
+```
 
-## How to Run
+**Option B — structured JSON (recommended if you want id + name):**
+```bash
+export REPOS='[{"id":"main","name":"org/main"},{"id":"docs","name":"org/docs"}]'
+```
 
-### 1. Run the Issue Server
-
+Start the server (terminal A):
 ```bash
 python issue_server.py
 ```
 
-### 2. Run the Client
-
-In a separate terminal, run the client:
-
+Run the client (terminal B):
 ```bash
 python client.py
 ```
 
-The client will call the `create_issue` tool on the server. Since the repository is not specified in the client code, the server will elicit it. The client will then prompt you to enter the repository name.
+---
 
-### 3. Use the Repository Agent
+## What to expect (flows & behavior)
 
-The `repo_agent` is designed to be used within the `google-adk` framework. It will start the `issue_server.py` as a subprocess and interact with it to create GitHub issues based on user prompts given to the agent.
+### Multiple repos (default)
+- Server elicits a structured choice showing `id` + `name`.
+- Client presents choices, user types selection (or selects numeric choice).
+- Client asks a final confirmation: `You entered 'X'. Is this correct? (y/n)`
+- If confirmed → server validates and proceeds (simulated create).  
+- If declined → server cancels and logs the cancellation.
+
+### Single repo
+- Server auto-selects the only repo available, **but** elicits a confirmation:
+  - `The only available repository is 'org/main'. Create the issue here? (y/n)`
+- If confirmed → proceed; if declined → cancel.
+
+### Missing repo config
+- If no repos are configured, the server immediately returns a clear error:
+  - `No repositories are configured on the server.`
+
+### Validation rules
+- Numeric-only repo names are rejected with a helpful message (prevents accidental numeric input).
+- Selection is validated against the candidate list; invalid selections result in a clear failure message.
+
+---
+
+## Example console outputs
+
+**Single repo — success**
+```
+[Elicitation] The only available repository is 'org/docs'. Create the issue here? (y/n)
+> y
+Result: success -> Issue 'My Hardened Elicited Issue' would be created in repo 'org/docs'.
+```
+
+**Multiple repos — user cancels**
+```
+[Elicitation] Which repository should I create the issue in?
+ - main: org/main
+ - docs: org/docs
+> docs
+You entered 'docs'. Is this correct? (y/n) n
+Operation cancelled by user.
+Result: cancelled -> Operation cancelled by user during repository selection.
+```
+
+**No repos configured**
+```
+Result: error -> No repositories are configured on the server.
+```
+
+---
+
+## Logging & audit (what’s logged)
+Server logs the following (example lines):
+- `create_issue called (initial repo=<value>)`
+- `Elicitation action=<accept|decline>`
+- `User selected repo (raw)=<value>`
+- `Repo '<value>' not in candidate list: [...]` (if invalid)
+- `Creating issue in repo '<value>' (simulated).`
+
+**Recommendation:** forward these server logs to your centralized logging/audit system (file, ELK, Datadog) for compliance or traceability.
+
+---
+
+## Testing the Server
+
+To test the server, run the `client.py` script in a separate terminal after starting the `issue_server.py`. The client will interact with the server and prompt you for input.
+
+In a new terminal:
+```bash
+python client.py
+```
+
+This will trigger the elicitation flow in the server, and you can follow the prompts in the client to test the different scenarios.
+
+---
+
+## Environment variables / configuration
+- `REPO_LIST` — comma-separated repo names for quick demos.
+- `REPOS` — JSON array of `{ "id": "<id>", "name": "<display/name>" }` (recommended for structured selection).
+
+Use whichever fits your deployment. In production, replace this with a dynamic repo-list fetch from your org API.
+
+---
+
+## Integration notes (production)
+- Replace the simulated "create issue" step with real GitHub API calls, keeping the same elicitation + validation flow.
+- If repos are fetched from an API, refresh the candidate list before elicitation to avoid stale choices.
+- Persist audit logs to a durable store if you require compliance-grade traceability.
+
+---
+
+
+
+---
+
+
